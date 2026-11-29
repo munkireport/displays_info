@@ -1,0 +1,11 @@
+type: scrollbox
+widget_id: displays-model-widget
+api_url: /module/displays_info/get_model
+i18n_title: displays_info.model
+i18n_tooltip: displays_info.tooltips.model
+icon: fa-tag
+listing_link: /show/listing/displays_info/displays
+search_key: model
+badge: count
+i18n_empty_result: displays_info.no_displays
+

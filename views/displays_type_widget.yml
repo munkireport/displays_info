@@ -1,0 +1,18 @@
+type: button
+widget_id: displays-type-widget
+api_url: /module/displays_info/get_type
+i18n_title: displays_info.type
+i18n_tooltip: displays_info.tooltips.type
+icon: fa-desktop
+listing_link: /show/listing/displays_info/displays
+i18n_empty_result: displays_info.no_displays
+buttons:
+  - label: "1"
+    i18n_label: displays_info.external
+    class: btn-success
+    search_component: external
+  - label: "0"
+    i18n_label: displays_info.internal
+    class: btn-info
+    search_component: internal
+

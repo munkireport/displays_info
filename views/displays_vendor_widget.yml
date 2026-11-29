@@ -1,0 +1,11 @@
+type: scrollbox
+widget_id: displays-vendor-widget
+api_url: /module/displays_info/get_vendor
+i18n_title: displays_info.vendor
+i18n_tooltip: displays_info.tooltips.vendor
+icon: fa-building
+listing_link: /show/listing/displays_info/displays
+search_key: vendor
+badge: count
+i18n_empty_result: displays_info.no_displays
+

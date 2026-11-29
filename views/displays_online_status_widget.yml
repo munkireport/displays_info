@@ -1,0 +1,16 @@
+type: button
+widget_id: displays-online-status-widget
+api_url: /module/displays_info/get_online_status
+i18n_title: displays_info.online
+i18n_tooltip: displays_info.tooltips.online_status
+icon: fa-power-off
+listing_link: /show/listing/displays_info/displays
+buttons:
+  - label: "0"
+    i18n_label: displays_info.offline
+    class: btn-warning
+    search_component: online = 0
+  - label: "1"
+    i18n_label: displays_info.online
+    class: btn-success
+    search_component: online = 1
