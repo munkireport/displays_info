@@ -6,6 +6,7 @@ Extracts information about the external displays from System Profiler
 
 import sys
 import os
+import re
 import subprocess
 import plistlib
 import platform
@@ -15,6 +16,35 @@ sys.path.insert(0, '/usr/local/munkireport')
 
 from munkilib import FoundationPlist
 
+
+
+def parse_resolution_wh(value):
+    '''Parse "W x H" (optional " @ Hz") from System Profiler strings.'''
+    if not value:
+        return None
+    match = re.search(r'(\d+)\s*[x×]\s*(\d+)', str(value))
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
+
+
+def apply_retina_from_scale(display):
+    '''Modern macOS no longer puts "Retina" in SP strings; infer from HiDPI scale.
+
+    Native pixels (_spdisplays_pixels) vs UI resolution (_spdisplays_resolution):
+    both axes scale >= 1.5 means HiDPI / Retina-class output (avoids rotation false positives).
+    '''
+    if display.get('retina') == 1:
+        return
+    native = parse_resolution_wh(display.get('native'))
+    ui = parse_resolution_wh(
+        display.get('ui_resolution') or display.get('current_resolution')
+    )
+    if not native or not ui or ui[0] <= 0 or ui[1] <= 0:
+        return
+    if (native[0] / float(ui[0]) >= 1.5 and native[1] / float(ui[1]) >= 1.5):
+        display['retina'] = 1
+
 def get_displays_info():
     '''Uses system profiler to get display info for this machine.'''
     cmd = ['/usr/sbin/system_profiler', 'SPDisplaysDataType', '-xml']
@@ -23,10 +53,8 @@ def get_displays_info():
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     (output, unused_error) = proc.communicate()
     try:
-        try:
-            plist = plistlib.readPlistFromString(output)
-        except AttributeError as e:
-            plist = plistlib.loads(output)
+
+        plist = plistlib.loads(output)
         # system_profiler xml is an array
         sp_dict = plist[0]
         items = sp_dict['_items']
@@ -97,8 +125,13 @@ def flatten_displays_info(array, localization):
                 display['native'] = obj[item].strip()
 
             elif item == 'spdisplays_pixelresolution':
-                # Set Retina 
+                # Legacy: older macOS put "Retina" in this localized string
                 if "etina" in obj[item]:
+                    display['retina'] = 1
+
+            elif item == 'spdisplays_retina':
+                # Only promote to Yes — do not clobber legacy "etina" matches
+                if to_bool(obj[item]):
                     display['retina'] = 1
 
             elif item == 'spdisplays_resolution':
@@ -129,7 +162,7 @@ def flatten_displays_info(array, localization):
                     display['display_type'] = localization[obj[item]].strip()
                 except KeyError as error:
                     display['display_type'] = obj[item].strip()
-                # Set Retina 
+                # Legacy: older macOS put "Retina" in display type
                 if "etina" in obj[item]:
                     display['retina'] = 1
             elif item == 'spdisplays_main':
@@ -207,6 +240,8 @@ def flatten_displays_info(array, localization):
                 pass
 
         if display:
+            # Fallback when SP no longer labels Retina in pixelresolution/display_type
+            apply_retina_from_scale(display)
             out.append(display)
 
     return out
@@ -277,13 +312,11 @@ def main():
     result = flatten_displays_info(info, localization)
 
     # Write displays results to cache
+
     cachedir = '%s/cache' % os.path.dirname(os.path.realpath(__file__))
     output_plist = os.path.join(cachedir, 'displays.plist')
-    try:
-        plistlib.writePlist(result, output_plist)
-    except:
-        with open(output_plist, 'wb') as fp:
-            plistlib.dump(result, fp, fmt=plistlib.FMT_XML)
+    with open(output_plist, 'wb') as fp:
+        plistlib.dump(result, fp, fmt=plistlib.FMT_XML)
     #print plistlib.writePlistToString(result)
     
 
