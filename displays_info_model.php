@@ -61,6 +61,7 @@ class Displays_info_model extends \Model
         }
 
         $this->serial = $serial;
+        $this->serial_number = $serial; // Set serial_number property for use in process method
     } // End construct
 
     /**
@@ -107,6 +108,10 @@ class Displays_info_model extends \Model
             if (! conf('keep_previous_displays')) {
                 $this->deleteWhere('serial_number=?', $this->serial_number);
                 $this->display_serial = null; // Get rid of any serial number that was left in memory
+            } else {
+                // Mark all existing displays for this serial_number as offline
+                // They will be marked as online when we process them in the current report
+                $this->query("UPDATE displays SET online = 0 WHERE serial_number = ?", array($this->serial_number));
             }
 
             // Parse data
@@ -116,15 +121,72 @@ class Displays_info_model extends \Model
                   // The separator is what triggers the save for each display
                   // Making sure we have a valid serial number.
                     if ((strpos($line, '----------') === 0) && ($this->display_serial)) {
-                      // If we have not nuked the records, do a selective delete
-                        if (conf('keep_previous_displays')) {
-                            $this->deleteWhere('serial_number=? AND display_serial=?', array($this->serial_number, $this->display_serial));
-                        }
-                      // Get a new id
-                        $this->id = 0;
-                        $this->save(); // The actual save
-                        $this->display_serial = null; // Unset the display serial number to avoid writing twice if multiple separators are passed
-                        break;
+                      // Ensure online status is set - for old format, default to 1 (online) since it's in the current report
+                      if (!isset($this->online)) {
+                          $this->online = 1;
+                      }
+                      
+                      // Check for existing entries for this unique display (vendor + model + display_serial)
+                      // When deduplicating: keep the online one if device is online, otherwise keep the last state (most recent)
+                      $existing_entry = null;
+                      if ($this->model) {
+                          $sql = "SELECT * FROM displays WHERE serial_number=? AND display_serial=? AND vendor=? AND model=? ORDER BY online DESC, timestamp DESC LIMIT 1";
+                          $result = $this->query($sql, array($this->serial_number, $this->display_serial, $this->vendor, $this->model));
+                      } else {
+                          $sql = "SELECT * FROM displays WHERE serial_number=? AND display_serial=? AND vendor=? AND model IS NULL ORDER BY online DESC, timestamp DESC LIMIT 1";
+                          $result = $this->query($sql, array($this->serial_number, $this->display_serial, $this->vendor));
+                      }
+                      
+                      if (!empty($result)) {
+                          $existing_entry = $result[0];
+                      }
+                      
+                      // Determine if we should keep the existing entry or replace it
+                      $should_replace = true;
+                      if ($existing_entry) {
+                          $existing_online = isset($existing_entry->online) ? (int)$existing_entry->online : 0;
+                          $new_online = isset($this->online) ? (int)$this->online : 0;
+                          
+                          // If new entry is online (device is currently connected), always keep it
+                          if ($new_online == 1) {
+                              $should_replace = true; // Replace with online entry
+                          }
+                          // If new entry is offline but existing is online, keep existing (online takes priority)
+                          elseif ($existing_online == 1 && $new_online == 0) {
+                              $should_replace = false; // Keep existing online entry
+                          }
+                          // If both are offline, keep the one with most recent timestamp (last state)
+                          elseif ($existing_online == 0 && $new_online == 0) {
+                              $existing_timestamp = isset($existing_entry->timestamp) ? (int)$existing_entry->timestamp : 0;
+                              $new_timestamp = time(); // Will be set below
+                              // Keep existing if it's more recent, otherwise replace with new
+                              if ($existing_timestamp >= $new_timestamp) {
+                                  $should_replace = false; // Keep existing (more recent or same)
+                              }
+                          }
+                      }
+                      
+                      // Delete previous entries only if we're replacing them
+                      if ($should_replace) {
+                          if ($this->model) {
+                              $this->deleteWhere('serial_number=? AND display_serial=? AND vendor=? AND model=?', 
+                                  array($this->serial_number, $this->display_serial, $this->vendor, $this->model));
+                          } else {
+                              $this->deleteWhere('serial_number=? AND display_serial=? AND vendor=? AND model IS NULL', 
+                                  array($this->serial_number, $this->display_serial, $this->vendor));
+                          }
+                          
+                          // Timestamp added by the server
+                          $this->timestamp = time();
+                          
+                          // Get a new id
+                          $this->id = 0;
+                          $this->save(); // The actual save
+                      }
+                      // If we're keeping existing, skip saving
+                      
+                      $this->display_serial = null; // Unset the display serial number to avoid writing twice if multiple separators are passed
+                      break;
                     } else if (strpos($line, $search) === 0) { // Else if not separator and matches
                         $value = substr($line, strlen($search)); // Get the current value
                         // Use bool for Type
@@ -152,6 +214,10 @@ class Displays_info_model extends \Model
             if (! conf('keep_previous_displays')) {
                 $this->deleteWhere('serial_number=?', $this->serial_number);
                 $this->display_serial = null; // Get rid of any serial number that was left in memory
+            } else {
+                // Mark all existing displays for this serial_number as offline
+                // They will be marked as online when we process them in the current report
+                $this->query("UPDATE displays SET online = 0 WHERE serial_number = ?", array($this->serial_number));
             }
 
             // Process incoming displays.plist
@@ -177,11 +243,64 @@ class Displays_info_model extends \Model
                         $this->$item = $display[$item];
                     }
                 }
+                
+                // Ensure online status is set correctly - if not specified in display data, default to 1 (online)
+                if (! array_key_exists('online', $display)) {
+                    $this->online = 1;
+                }
 
-                // If we have not nuked the records, do a selective delete
-                if (conf('keep_previous_displays')) {
-                    // Selectively delete display by matching display serial number, vendor, and native resolution
-                    $this->deleteWhere('serial_number=? AND display_serial=? AND native=? AND vendor=?', array($this->serial_number, $this->display_serial, $this->native, $this->vendor));
+                // Check for existing entries for this unique display (vendor + model + display_serial)
+                // When deduplicating: keep the online one if device is online, otherwise keep the last state (most recent)
+                $existing_entry = null;
+                if ($this->model) {
+                    $sql = "SELECT * FROM displays WHERE serial_number=? AND display_serial=? AND vendor=? AND model=? ORDER BY online DESC, timestamp DESC LIMIT 1";
+                    $result = $this->query($sql, array($this->serial_number, $this->display_serial, $this->vendor, $this->model));
+                } else {
+                    $sql = "SELECT * FROM displays WHERE serial_number=? AND display_serial=? AND vendor=? AND model IS NULL ORDER BY online DESC, timestamp DESC LIMIT 1";
+                    $result = $this->query($sql, array($this->serial_number, $this->display_serial, $this->vendor));
+                }
+                
+                if (!empty($result)) {
+                    $existing_entry = $result[0];
+                }
+                
+                // Determine if we should keep the existing entry or replace it
+                $should_replace = true;
+                if ($existing_entry) {
+                    $existing_online = isset($existing_entry->online) ? (int)$existing_entry->online : 0;
+                    $new_online = isset($this->online) ? (int)$this->online : 0;
+                    
+                    // If new entry is online (device is currently connected), always keep it
+                    if ($new_online == 1) {
+                        $should_replace = true; // Replace with online entry
+                    }
+                    // If new entry is offline but existing is online, keep existing (online takes priority)
+                    elseif ($existing_online == 1 && $new_online == 0) {
+                        $should_replace = false; // Keep existing online entry
+                    }
+                    // If both are offline, keep the one with most recent timestamp (last state)
+                    elseif ($existing_online == 0 && $new_online == 0) {
+                        $existing_timestamp = isset($existing_entry->timestamp) ? (int)$existing_entry->timestamp : 0;
+                        $new_timestamp = time(); // Will be set below
+                        // Keep existing if it's more recent, otherwise replace with new
+                        if ($existing_timestamp >= $new_timestamp) {
+                            $should_replace = false; // Keep existing (more recent or same)
+                        }
+                    }
+                }
+                
+                // Delete previous entries only if we're replacing them
+                if ($should_replace) {
+                    if ($this->model) {
+                        $this->deleteWhere('serial_number=? AND display_serial=? AND vendor=? AND model=?', 
+                            array($this->serial_number, $this->display_serial, $this->vendor, $this->model));
+                    } else {
+                        $this->deleteWhere('serial_number=? AND display_serial=? AND vendor=? AND model IS NULL', 
+                            array($this->serial_number, $this->display_serial, $this->vendor));
+                    }
+                } else {
+                    // Skip saving this entry, keep the existing one
+                    continue;
                 }
 
                 // Timestamp added by the server
